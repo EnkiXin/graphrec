@@ -26,7 +26,7 @@ from libs.metrics import evaluate_direct_match_reflect_rerank
 
 import pdb
 
-external = False
+external = True
 
 if external:
     ### get the openai api key from the environment
@@ -218,8 +218,10 @@ def context_aware_retrieval(test_data_with_rec, sim_mat, imdb_id2row, imdb_id2co
         for i, item in enumerate(tqdm(test_data_with_rec, 
                                     total=len(test_data_with_rec), 
                                     desc=f"reflecting on the retrieved titles - {K} raw retrieval...")):        
-            context = "\n".join([": ".join(rnd) for rnd in item['context_raw']])
             
+            # 1. 拼接对话文本：把多轮对话拼成一个长字符串，准备喂给 LLM
+            context = "\n".join([": ".join(rnd) for rnd in item['context_raw']])
+            # 2. 提取并过滤用户历史中的电影
             flattened_triples = [
                 (iid, title, attitude)
                 for iids, titles, attitudes in zip(item["clean_context_imdb_ids"], item["clean_context_titles"], item["clean_context_attitudes"])
@@ -227,6 +229,7 @@ def context_aware_retrieval(test_data_with_rec, sim_mat, imdb_id2row, imdb_id2co
             ]
             
             ### filter titles with non-negative attitudes and ensure uniqueness
+            ### 关键点：只保留用户态度为正向（0, 1, 2）的电影
             context_ids = list({
                 iid for iid, title, attitude in flattened_triples if attitude in {"0", "1", "2"}
             })
@@ -235,21 +238,26 @@ def context_aware_retrieval(test_data_with_rec, sim_mat, imdb_id2row, imdb_id2co
             })
         
             ### collaborative filtering augmented retrieval
+            
+            
+            # 协同过滤检索（完全不靠 LLM，纯数学计算）。得到的retrieved_titles是一个电影名字的list
             retrieved_titles, _ = cf_retrieve(context_ids, sim_mat, imdb_id2row, imdb_id2col, col2imdb_id, id2name, K)
+            # 格式化输出：变成 "1. Movie A, 2. Movie B" 的字符串形式。（为了后续能够喂给LLM）
             retrieved_titles = ", ".join([f"{i+1}. {title}" for i, title in enumerate(retrieved_titles)])
-        
+            # 下面的输入内容包括对话内容和检索到的电影列表
             input_text = {
                 "context" : context,
                 "retrieved_titles" : retrieved_titles
             }
+            
             prompt = prompt_reflect_titles
-                        
+            # 调用LLM
             execute_thread = threading.Thread(
                 target=get_response,
                 args=(i, input_text, prompt, model, temperature, max_tokens, results, EXSTING)
             )
             
-            time.sleep(0.02)
+            time.sleep(0.25)
             threads.append(execute_thread)
             execute_thread.start()
             if len(threads) == n_threads:
@@ -271,7 +279,7 @@ def context_aware_retrieval(test_data_with_rec, sim_mat, imdb_id2row, imdb_id2co
         for res in results:
             index = res["index"]
             test_data_with_rec[index][f"reflect_retrieval_from_llm_{K}"] = res
-
+    # 结果处理与保存
     for K in K_list:
         test_data_with_rec = [process_retrieval_reflect_raw(item, K) for item in test_data_with_rec]
         errors = [item[0] for item in test_data_with_rec if item[0]]
@@ -284,6 +292,8 @@ def recommend_zero_shot(test_data_with_rec):
         This module conducts the zero-shot recommendation
         with LLM as the baseline
     '''
+    
+    # 它的目的是：不给 LLM 任何额外的提示（比如不给协同过滤检索出来的电影列表），只把用户之前的对话记录甩给 LLM，让 LLM 凭“直觉”和自身预训练的知识直接生成推荐。
     EXSTING = {}
     threads, results = [], []
 
@@ -338,6 +348,7 @@ def recommend_with_retrieval(test_data_with_rec):
         This module conducts the CRAG recommendation with
         retrieved items as extra collaborative information
     '''
+    
     for K in K_list:
         ### print current loop info
         print(f"-----CF-Augmented Recommendation-----")
@@ -353,6 +364,7 @@ def recommend_with_retrieval(test_data_with_rec):
             retrieved_titles = item[f"retrieval_after_reflect_{K}"]
 
             ### use retrieved titles after self-reflection
+            # prompt_with_retrieved_titles 会说：“基于对话中提到的电影，这里有一些其他用户通常喜欢的电影供你参考：{retrieved_titles}。请酌情使用...”
             if retrieved_titles:
                 retrieved_titles = ", ".join([f"{i+1}. {title}" for i, title in enumerate(retrieved_titles)])
                 input_text = {
@@ -362,6 +374,7 @@ def recommend_with_retrieval(test_data_with_rec):
                 prompt = prompt_with_retrieved_titles
 
             ### deteriorate into zero-shot recommendation
+            # 请基于对话推荐 20 部电影。
             else:
                 input_text = {
                     "context" : context,
@@ -372,6 +385,7 @@ def recommend_with_retrieval(test_data_with_rec):
                 target=get_response,
                 args=(i, input_text, prompt, model, temperature, max_tokens, results, EXSTING)
             )
+            
 
             time.sleep(0.025)
             threads.append(execute_thread)
@@ -420,6 +434,8 @@ def reflect_and_rerank(test_data_with_rec):
         This module reflects upon the final recommendation list
         and rerank them based on the relevance score.
     '''
+    # 拿到上一步生成的 20 部电影列表（可能包含 Zero-shot 生成的，也包含 RAG 生成的），让 LLM 重新审视一遍，根据用户对话的上下文给每部电影打分，然后根据分数重新排序。
+    
     K_list = list(range(5, 40, 5))
     if "rec_from_llm_0" in test_data_with_rec[0] and 0 not in K_list:
         K_list = [0] + K_list
@@ -673,19 +689,28 @@ def simple_plot(save_file):
 
 def main():
     ### load the collaborative model
+    # 加载预计算好的电影相似度矩阵,加载 Reddit 对话数据集，并进行清洗。
     sim_mat, catalog_imdb_ids, imdb_id2row, imdb_id2col, col2imdb_id, id2name = load_and_process_cf_model()
-    
+    # sim_mat：Row (行) 筛选: 只保留 Reddit 对话历史（Context）中出现过的电影。Column (列) 筛选: 只保留 Reddit 潜在回复（Response）中可能出现的电影（候选池）。
+    # catalog_imdb_ids:有效电影 ID 集合,能推荐的电影”与“测试集中真实存在的电影”的交集。用于数据清洗。如果测试集里某条数据的正确答案（Ground Truth）是一部非常冷门的电影，根本不在我们的 CF 模型库里，那么这条数据就没有测试意义，直接丢弃。这个集合就是用来做这个判断的
+    # imdb_id2row：输入映射表。如果要查电影 A 的相似推荐，应该去 sim_mat 的哪一行找
+    # imdb_id2col: 输出映射表。它告诉你：sim_mat 的第 j 列对应的是哪部电影。
+    # id2name：ID 到电影名的翻译表
     ### load the raw dataset
     with open(from_pkl, "rb") as f:
         test_data = pickle.load(f)
-    
     ### pre-process the dataset
     test_data_with_rec = pre_process(test_data, catalog_imdb_ids)
-    
     ### the main modules for CRAG
+    # context_aware_retrieval：
+    # Step A (Raw Retrieval): 从对话历史中提取用户提到的电影，利用 CF 矩阵找到相似电影。
+    # Step B (Reflection): 把“对话内容”和“CF 检索出的电影”一起喂给 LLM，让 LLM 判断这些检索结果是否适合当前语境（输出 0 或 1）。
     context_aware_retrieval(test_data_with_rec, sim_mat, imdb_id2row, imdb_id2col, col2imdb_id, id2name)
+    # recommend_zero_shot：作为 Baseline，不给检索信息，直接问 LLM。
     recommend_zero_shot(test_data_with_rec)
+    # CRAG (recommend_with_retrieval): 将 Step B 中经过 LLM 筛选保留下来的电影放入 Prompt，告诉 LLM：“这是其他用户喜欢的电影，请参考这些并结合对话进行推荐。”
     recommend_with_retrieval(test_data_with_rec)
+    # 拿到 LLM 推荐的 Top-20 列表后，再次调用 LLM，要求它对列表中的每部电影打分（-2 到 2 分）。根据打分对列表进行重新排序。（上面两个的结果都分别会被排序）
     reflect_and_rerank(test_data_with_rec)
 
     # save_dir = "results"

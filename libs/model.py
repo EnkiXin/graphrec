@@ -5,10 +5,7 @@ from copy import deepcopy
 import numpy as np
 
 external = False
-if not external:
-    import nflx_copilot as ncp
-    openai = ncp
-    ncp.project_id = "reddit"
+
 
 def cf_retrieve(imdb_ids, sim_mat, imdb_id2row, imdb_id2col, col2imdb_id, id2name, K):
     # Initialize an array to sum the rows corresponding to the given imdb_ids
@@ -60,6 +57,8 @@ def get_response(index, text, prompt, model, temperature, max_tokens, results, E
                     {"role": "user", "content": content},
                 ]
             )
+            
+            
             result = {'index': index, 'prompt': content, 'resp': resp}
             EXSTING[content] = result
 
