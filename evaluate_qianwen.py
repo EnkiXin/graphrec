@@ -36,17 +36,17 @@ def parse_args():
     parser = argparse.ArgumentParser(description="CRAG Recommendation System")
     
     # 核心选择：后端是 OpenAI API 还是 本地模型
-    parser.add_argument('--backend', type=str, default='openai', choices=['openai', 'local'], 
+    parser.add_argument('--backend', type=str, default='local', choices=['openai', 'local'], 
                         help="Choose 'openai' for API calls or 'local' for local HuggingFace models (e.g., Qwen)")
     
     # 模型名称/路径
     # OpenAI: "gpt-4o", "gpt-3.5-turbo"
     # Local: "Qwen/Qwen2-0.5B-Instruct", "Qwen/Qwen2-7B-Instruct"
-    parser.add_argument('--model_name', type=str, default='Local', 
+    parser.add_argument('--model_name', type=str, default='models/llm/Qwen2-0.5B-Instruct', 
                         help="Model name for OpenAI or Path for Local Model")
     
     # 并发数
-    # OpenAI 建议 20-500 (取决于你的 Tier), Local 建议 1
+    # OpenAI 建议 20-500 (取决于你的 Tier)
     parser.add_argument('--n_threads', type=int, default=500, 
                         help="Number of threads. SET TO 1 FOR LOCAL MODELS!")
 
@@ -59,11 +59,11 @@ def parse_args():
     return parser.parse_args()
 
 args = parse_args()
+openai.api_base = os.environ.get('OPENAI_API_BASE', "http://127.0.0.1:8000/v1")
 
 # ==========================================
 # 2. 模型初始化 (全局)
 # ==========================================
-
 # 全局变量，用于存储本地模型
 local_model = None
 local_tokenizer = None
@@ -100,7 +100,7 @@ elif args.backend == 'local':
         if args.n_threads > 1:
             print(f"⚠️ Warning: High concurrency ({args.n_threads}) is dangerous for local models.")
             print("⚠️ Auto-setting n_threads to 1.")
-            args.n_threads = 1
+            # args.n_threads = 1
             
     except Exception as e:
         raise RuntimeError(f"Failed to load local model: {e}")
@@ -637,9 +637,9 @@ def main():
     
     # 打印最终结果供查看
     print("\n=== Final Results (No Rerank) ===")
-    pprint(avg_metric_no_rerank)
+    print(avg_metric_no_rerank)
     print("\n=== Final Results (With Rerank) ===")
-    pprint(avg_metric_with_rerank)
+    print(avg_metric_with_rerank)
 
 if __name__ == '__main__':
     main()

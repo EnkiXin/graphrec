@@ -1,0 +1,15 @@
+# === 忽略核心大文件 ===
+models/
+data/
+results/
+
+# === 忽略臨時文件與緩存 ===
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
+
+# === 忽略日誌與環境配置 ===
+*.log
+vllm.log
+.env
